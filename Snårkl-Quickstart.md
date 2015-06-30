@@ -25,7 +25,7 @@ The easiest way to interact with these libraries is in Emacs, using [Haskell's I
 Navigate to the source directory of the repository and open one of the Snårkl examples:
 
 ```
-emacs src/examples/Tree.hs
+emacs src/examples/Basic.hs
 ```
 
 Type `C-c C-l` and follow the prompts. In the bottom-left status bar of your Emacs window, you should see a bunch of libraries compiling, followed by `OK.` If you don't see `OK`, something is probably misconfigured.
@@ -33,39 +33,149 @@ Type `C-c C-l` and follow the prompts. In the bottom-left status bar of your Ema
 # Programming 
 
 The Snårkl source language supports a number of expressive features, including: higher-order functions and parametric polymorphism (via the embedding in Haskell) as well as user-defined inductive datatypes. 
-In this section, we'll step through `src/examples/Tree.hs`, which gives an example of all of these features in action. 
+In this section, we'll step through `src/examples/Basic.hs` and `src/examples/Tree.hs`, which give examples of many of these features in action. 
 
 ## Preliminaries
 
-The top of the file turns on two Haskell extensions supported by [GHC](https://www.haskell.org/ghc/), the de facto standard Haskell compiler.
+From the base of the Snårkl repository, start `emacs` and open `src/examples/Basic.hs` (`C-x C-f src/examples/Basic.hs`).
+
+At the top of the file, you'll see a couple weird declarations: 
 
 ```
 {-# LANGUAGE RebindableSyntax #-}
 {-# LANGUAGE DataKinds #-}
 ```
 
-`RebindableSyntax` makes it possible to define our own implementation (given in `src/SyntaxMonad.hs`) of Haskell's monadic `>>=` (bind) syntax, as well as of other basic Haskell syntax. This way, we're able to overload Haskell's monadic `do` syntax (examples below) when writing Snårkl programs.
+These turn on two [GHC](https://www.haskell.org/ghc/) Haskell extensions required by Snårkl. They must appear in every Snårkl program.
 
-`DataKinds` facilitates programming Snårkl's typed expression language (`src/TExpr.hs`). It automatically promotes every Haskell datatype to a kind (the type of types), and every value constructor to a type constructor.  
+* `RebindableSyntax` gives us a clean slate to re-implement basic Haskell syntax (e.g., Haskell's monadic `>>=` bind). This way, we're able to overload Haskell's monadic `do` (examples below).
+* `DataKinds` facilitates the use of Snårkl's GADT-style typed expression language (`src/TExpr.hs`). The details here are unimportant.  
 
-Next begins the `Tree.hs` module proper. 
+Next comes the `module` declaration and imports:
 
 ```
-module Tree where
+module Basic where
 
 import Prelude hiding
   ( (>>), (>>=), (+), (-), (*), (/), (&&)
   , return, fromRational, negate
   )
 
-import Data.Typeable
-
 import Syntax
 import SyntaxMonad
-import TExpr                                                            
+import TExpr
+import Toplevel                                                         
 ```
 
-We import `Prelude` hiding the standard implementations of functions re-implemented by Snårkl (in `Syntax` and `SyntaxMonad`). `TExpr` defines the deeply embedded typed expression language manipulated by high-level Snårkl programs. 
+When importing the Haskell `Prelude` we hide the standard definitions of functions re-implemented by Snårkl (you'll find the definitions of these functions in `Syntax` and `SyntaxMonad`). `TExpr` gives the deeply embedded typed expression language manipulated by high-level Snårkl programs. `Toplevel` imports the Snårkl compiler and its API.
+
+## Builtin Types
+
+Out of the box, Snårkl supports arithmetic over (bounded) rationals. The following program
+
+```
+mult_ex :: TExp 'TField Rational -> TExp 'TField Rational-> Comp 'TField
+mult_ex x y = return (x * y)
+```
+
+takes two Snårkl expressions as arguments (`TExp 'TField Rational` is the type of Snårkl expressions of type `'TField` ["field element"], specialized to underlying field `Rational`) and returns their product. The naked expression `x * y`, of type `TExp 'TField Rational` is wrapped inside a `return`, coercing it to a Snårkl computation (`Comp 'TField` ["Snårkl computation returning a field element"]). 
+
+Snårkl also supports array-structured computation: 
+
+```
+arr_ex :: TExp 'TField Rational -> Comp 'TField
+arr_ex x = do
+  a <- arr 2
+  forall [0..1] (\i -> set (a,i) x)
+  y <- get (a,0)
+  z <- get (a,1)
+  return $ y + z
+```
+
+Here we sequence imperative computation steps using Haskell's `do` notation. 
+
+* The first line `a <- arr 2` allocates an array of size `2`, bound in the rest of the computation to variable `a`. 
+* `forall [0..1] (\i -> set (a,i) x)` assigns the expression `x` to every index of the array. In general, the `forall` combinator takes as arguments a list of integers `l`, which may or may not be contiguous, and a function from integers to Snårkl computations.
+* `y <- get (a,0)` dereferences the array at index `0`.
+* And likewise for `z <- ...` at `1`.
+* Finally, we return the sum of `y` and `z`.
+
+## Desugaring
+
+The `Toplevel` provides support for "desugaring" high-level Snårkl computations. 
+
+```
+p1 = arr_ex 1.0
+λ> texp_of_comp p1
+TExpPkg {comp_num_vars = 4, comp_input_vars = [], comp_texp = var 2 := 1 % 1; var 3 := 1 % 1; var 2+var 3}
+
+```
+
+Calling `texp_of_comp` on a Snårkl computation (e.g., of type `Comp 'TField`) produces a `TExpPkg` record that gives: 
+
+* the number of variables generated during desugaring;
+* the number of "input" variables (these are variables that must be instantiated by the user when the expression is compiled to R1CS form);
+* the resulting expression.  
+
+In the case of `p1 = arr_ex 1.0`, the expression assigns `var 2 := 1 % 1` (`1 % 1` is Haskell syntax for the rational `1/1`), `var 3 := 1 % 1`, and returns the result of `var 2 + var 3`.
+
+## Interpreter
+
+Snårkl computations can also be interpreted.
+
+```
+λ> comp_interp p1 []
+2 % 1
+```
+
+The second argument to `comp_interp` is a list of input arguments (here the empty list `[]`).
+
+## R1CS Inputs
+
+Snårkl computations may require inputs (declared with `fresh_input`), in addition to function arguments. At the R1CS-level, such inputs correspond to constraint variables that are instantiated by the user.
+
+```
+p2 = do
+  x <- fresh_input
+  return $ x + x
+```
+
+When desugared, `p2` generates the `TExpPkg`
+
+```
+TExpPkg {comp_num_vars = 1, comp_input_vars = [0], comp_texp = var 0+var 0}
+```
+
+in which variable `0` is marked as an explicit input. When interpreting an expression with inputs, it's necessary to supply values for each input variable.
+
+```
+λ> comp_interp p2 []
+*** Exception: unbound var 0 in environment fromList []
+λ> comp_interp p2 [256]
+512 % 1
+```
+
+# Evaluating Rank-1 Constraints
+
+The Snårkl toplevel makes it easy to compile a Snårkl computation to R1CS-form and interpret the result.
+
+```
+λ> r1cs_of_comp p2
+([fromList [(-1,1 % 1)]*fromList [(-1,0 % 1),(0,2 % 1),(1,(-1) % 1)]==fromList [(-1,0 % 1)]],2,[0],[1])
+
+λ> snarkify_comp "p2" p2 [1.0]
+Verification Succeeded.
+ExitSuccess
+```
+
+The `r1cs_of_comp` function compiles a Snårkl computation to R1CS. For example, the above serialization of `p2`'s R1CS reads: `1 * (0 + 2*x_0 - 1*x_1) = 0`: 
+* `x_0` is the input variable. 
+* `x_1` is the result. 
+* `x_1 = x_0 + x_0` if and only if the equation (on polynomials) `1 * (0 + 2*x_0 - 1*x_1) = 0` is satisfiable. [libsnark](https://github.com/scipr-lab/libsnark) and the papers linked at that site contain more details on the underlying R1CS representation.
+
+`snarkify_comp` runs the resulting R1CS (as compiled from the toplevel computation using `r1cs_of_comp`) through [libsnark](https://github.com/scipr-lab/libsnark). 
+
+# Advanced Features
 
 ## User-Defined Inductive Types
 
@@ -80,12 +190,7 @@ type Rat    = TExp 'TField Rational
 type Tree a = TExp (TTree a) Rational
 ```
 
-# Compiling
+## ...
 
 TODO
-
-# Evaluating Rank-1 Constraints
-
-TODO
-
 
