@@ -32,7 +32,53 @@ Type `C-c C-l` and follow the prompts. In the bottom-left status bar of your Ema
 
 # Programming 
 
+The Snårkl source language supports a number of expressive features, including: higher-order functions and parametric polymorphism (via the embedding in Haskell) as well as user-defined inductive datatypes. 
+In this section, we'll step through `src/examples/Tree.hs`, which gives an example of all of these features in action. 
+
+## Preliminaries
+
+The top of the file turns on two Haskell extensions supported by [GHC](https://www.haskell.org/ghc/), the de facto standard Haskell compiler.
+
+```
+{-# LANGUAGE RebindableSyntax #-}
+{-# LANGUAGE DataKinds #-}
+```
+
+`RebindableSyntax` makes it possible to define our own implementation (given in `src/SyntaxMonad.hs`) of Haskell's monadic `>>=` (bind) syntax, as well as of other basic Haskell syntax. This way, we're able to overload Haskell's monadic `do` syntax (examples below) when writing Snårkl programs.
+
+`DataKinds` facilitates programming Snårkl's typed expression language (`src/TExpr.hs`). It automatically promotes every Haskell datatype to a kind (the type of types), and every value constructor to a type constructor.  
+
+Next begins the `Tree.hs` module proper. 
+
+```
+module Tree where
+
+import Prelude hiding
+  ( (>>), (>>=), (+), (-), (*), (/), (&&)
+  , return, fromRational, negate
+  )
+
+import Data.Typeable
+
+import Syntax
+import SyntaxMonad
+import TExpr                                                            
+```
+
+We import `Prelude` hiding the standard implementations of functions re-implemented by Snårkl (in `Syntax` and `SyntaxMonad`). `TExpr` defines the deeply embedded typed expression language manipulated by high-level Snårkl programs. 
+
+## User-Defined Inductive Types
+
 TODO
+
+```
+type TF a = 'TFSum ('TFConst 'TUnit) ('TFProd ('TFConst a) ('TFProd 'TFId 'TFId))
+
+type TTree a = 'TMu (TF a)
+
+type Rat    = TExp 'TField Rational
+type Tree a = TExp (TTree a) Rational
+```
 
 # Compiling
 
