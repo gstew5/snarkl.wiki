@@ -128,11 +128,11 @@ Snårkl computations can also be interpreted.
 2 % 1
 ```
 
-The second argument to `comp_interp` is a list of input arguments (here the empty list `[]`).
+Under the hood, `comp_interp` desugars the computation (e.g., `p1`) and interprets the resulting `TExp`. The second (here the empty list `[]`) is the sequence of input values to be assigned to the program's input variables (if any).
 
 ## R1CS Inputs
 
-Snårkl computations may require inputs (declared with `fresh_input`), in addition to function arguments. At the R1CS-level, such inputs correspond to constraint variables that are instantiated by the user.
+Snårkl computations may require inputs (`fresh_input`), in addition to function arguments. At the R1CS-level, inputs correspond to constraint variables that are instantiated by the user.
 
 ```
 p2 = do
@@ -155,25 +155,39 @@ in which variable `0` is marked as an explicit input. When interpreting an expre
 512 % 1
 ```
 
-# Evaluating Rank-1 Constraints
+# Compiling and Evaluating Rank-1 Constraints
 
-The Snårkl toplevel makes it easy to compile a Snårkl computation to R1CS-form and interpret the result.
+The Snårkl toplevel makes it relatively easy to compile a Snårkl computation to R1CS-form (using `r1cs_of_comp`) and then "execute" the result (`snarkify_comp`). 
+
+For example,
 
 ```
 λ> r1cs_of_comp p2
 ([fromList [(-1,1 % 1)]*fromList [(-1,0 % 1),(0,2 % 1),(1,(-1) % 1)]==fromList [(-1,0 % 1)]],2,[0],[1])
+```
 
+compiles `p2` to the R1CS whose serialization reads: `1 * (0 + 2*x_0 - 1*x_1) = 0`: 
+* `x_0` is the input variable; 
+* `x_1` is the result; 
+* `x_1 = x_0 + x_0` if and only if the equation (on polynomials) `1 * (0 + 2*x_0 - 1*x_1) = 0` is satisfiable. (For a detailed introduction to rank-1 constraints, see [libsnark](https://github.com/scipr-lab/libsnark) and associated papers.)
+
+Running `p2` through [libsnark](https://github.com/scipr-lab/libsnark) yields success! 
+
+```
 λ> snarkify_comp "p2" p2 [1.0]
 Verification Succeeded.
 ExitSuccess
 ```
 
-The `r1cs_of_comp` function compiles a Snårkl computation to R1CS. For example, the above serialization of `p2`'s R1CS reads: `1 * (0 + 2*x_0 - 1*x_1) = 0`: 
-* `x_0` is the input variable. 
-* `x_1` is the result. 
-* `x_1 = x_0 + x_0` if and only if the equation (on polynomials) `1 * (0 + 2*x_0 - 1*x_1) = 0` is satisfiable. [libsnark](https://github.com/scipr-lab/libsnark) and the papers linked at that site contain more details on the underlying R1CS representation.
+The effect of this command is to 
+* compile `p2` to Snårkl's internal R1CS abstract syntax;
+* serialize the resulting R1CS into a text file that [libsnark](https://github.com/scipr-lab/libsnark) understands;
+* use `libsnark` to generate, from the input R1CS configuration, a proving key and a verification key;
+* calculate a satisfying assignment for the R1CS;
+* use `libsnark` to generate a cryptographic proof for the R1CS, given the satisfying assignment; 
+* finally, run the `libsnark` verifier on the resulting proof object and report the result.
 
-`snarkify_comp` runs the resulting R1CS (as compiled from the toplevel computation using `r1cs_of_comp`) through [libsnark](https://github.com/scipr-lab/libsnark). 
+Most of the `libsnark`-related steps above are carried out by a `scripts/run-r1cs.sh`.
 
 # Advanced Features
 
