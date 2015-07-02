@@ -39,7 +39,7 @@ In this section, we'll step through `src/examples/Basic.hs` and `src/examples/Tr
 
 From the base of the Snårkl repository, start `emacs` and open `src/examples/Basic.hs` (`C-x C-f src/examples/Basic.hs`).
 
-At the top of the file, you'll see a couple weird declarations: 
+At the top of the file, you'll see the declarations: 
 
 ```
 {-# LANGUAGE RebindableSyntax #-}
@@ -157,7 +157,7 @@ in which variable `0` is marked as an explicit input. When interpreting an expre
 
 # Compiling and Evaluating Rank-1 Constraints
 
-The Snårkl toplevel makes it relatively easy to compile a Snårkl computation to R1CS-form (using `r1cs_of_comp`) and then "execute" the result (`snarkify_comp`). 
+The Snårkl toplevel makes it relatively easy to compile a Snårkl computation to R1CS-form (using `r1cs_of_comp`) and then to "execute" the result (`snarkify_comp`). 
 
 For example,
 
@@ -193,15 +193,164 @@ Most of the `libsnark`-related steps above are carried out by a `scripts/run-r1c
 
 ## User-Defined Inductive Types
 
-TODO
+The Snårkl repository contains a number of examples of user-defined inductive types (`src/examples/Peano.hs`, `src/examples/List.hs`, `src/examples/Tree.hs`). In each of these files, the inductive types (for natural numbers, lists, and trees, respectively) are built against the following pattern:
+
+* Encode the generating functor of the inductive type as a (deeply embedded) type-level function.
+* Define the inductive type as the least fixed point (LFP) of the generating functor.
+* Define introduction and elimination forms, for interacting with values of the inductive type.
+
+### Generating Functors
+
+For example, the following type `TF` defines the generating functor of the type of binary rational trees.
 
 ```
-type TF a = 'TFSum ('TFConst 'TUnit) ('TFProd ('TFConst a) ('TFProd 'TFId 'TFId))
+type TF = 'TFSum ('TFConst 'TUnit) ('TFProd ('TFConst 'TField) ('TFProd 'TFId 'TFId))
+```
 
-type TTree a = 'TMu (TF a)
+In more standard notation:
+
+```
+TF(T) = unit + (Rational x (T x T))
+```
+
+The deeply embedded syntax of type-level functions is given by:
+
+```
+data TFunct where
+  TFConst :: Ty -> TFunct
+  TFId :: TFunct
+  TFProd :: TFunct -> TFunct -> TFunct
+  TFSum :: TFunct -> TFunct -> TFunct
+  TFComp :: TFunct -> TFunct -> TFunct
+  deriving Typeable
+```
+
+`TFComp` is functor composition.
+
+### Least Fixed Points
+
+To take the LFP, we use Snårkl's μ (`'TMu`) type constructor:
+
+```
+type RatTree = 'TMu TF
+``` 
+
+We can also define polymorphic inductive types, as Haskell type-level functions:
+
+```
+type TF' a = 'TFSum ('TFConst 'TUnit) ('TFProd ('TFConst a) ('TFProd 'TFId 'TFId))
+
+type TTree a = 'TMu (TF' a)
 
 type Rat    = TExp 'TField Rational
 type Tree a = TExp (TTree a) Rational
+```
+
+This pattern is especially convenient when writing libraries.
+
+### Introduction and Elimination Forms
+
+To construct and destruct values of the inductive type, we define
+
+* the constructors of the new type (the introduction forms); 
+* elimination, or case-analysis functions, which make it possible to use values of the inductive type.
+
+#### Constructors
+
+For example, here is the `leaf` constructor for the type `TTree` given above:
+
+```
+leaf :: Typeable a => Comp (TTree a)
+leaf = do
+  t <- inl unit
+  roll t 
+```
+
+The polymorphic version of this type has mathematical form: 
+
+```
+TF'(α, T) = unit + (α x (T x T))
+```
+
+The type itself is the LFP of the functor `TF'`, or `'TMu TF'`. To construct a "leaf" value (of type unit), we:
+
+* use the `inl` constructor of the sum type to take a value of type `unit` to a value of type `unit + (α x (TTree α x TTree α))`;
+* "roll" this value to type `TTree α` using Snårkl's `roll` combinator, which has type 
+
+```
+roll :: (Typeable f, Typeable (Rep f ('TMu f)))
+     => TExp (Rep f ('TMu f)) Rational
+     -> Comp ('TMu f)
+``` 
+
+In more standard notation, `roll` takes a value of type `F (μ F)`, for generating functor `F`, and produces a value of type `μ F`. There is also the symmetric `unroll`, which takes a value of type `μ F` and produces a value of type `F (μ F)`.
+
+The `node` constructor is similar to `leaf`, except we take three arguments instead of none: `v` the node value, `t1` the left subtree, and `t2` the right subtree.
+
+```
+node :: Typeable a => TExp a Rational -> Tree a -> Tree a -> Comp (TTree a)
+node v t1 t2 = do
+  p  <- pair t1 t2
+  p' <- pair v p 
+  t  <- inr p'
+  roll t
+```
+
+Instead of `inl`, we use the symmetric `inr` sum-type constructor to build a value of the right-side type `(α x (TTree α x TTree α))`. `pair` is the standard constructor for product types.
+
+#### Eliminators
+
+The following is the sole eliminator for trees.
+
+```
+case_tree :: ...
+          => Tree a 
+          -> Comp a1
+          -> (TExp a Rational -> Tree a -> Tree a -> Comp a1)
+          -> Comp a1
+case_tree t f_leaf f_node = do
+  t' <- unroll t
+  case_sum (\_ -> f_leaf) go t'
+  where go p' = do
+          v  <- fst_pair p'
+          p  <- snd_pair p'
+          t1 <- fst_pair p
+          t2 <- snd_pair p
+          f_node v t1 t2
+```
+
+It takes three arguments: 
+* the tree `t`;
+* a computation `f_leaf` to run when `t` has form `leaf`;
+* a computation `f_node` to run, on arguments `v`, `t1`, and `t2`, when `t` has form `node v t1 t2`.
+
+The implementation of the function is in terms of the eliminators of the underlying representation types: `case_sum`, for eliminating values of sum type (to distinguish between leaves and nodes), and `fst_pair` and `snd_pair` for products (to further destruct node values).   
+
+The eliminator `case_tree` comes in handy when defining higher-level functions on trees, such as `fmap`:
+
+```
+map_tree :: ...
+         => (TExp a Rational -> State Env (TExp a1 Rational))
+         -> TExp (TTree a) Rational
+            -> Comp (TTree a1)
+map_tree f t
+  = fix go t
+  where go self t0 = do 
+          case_tree t0
+            leaf
+            (\v t1 t2 -> do
+                v'  <- f v
+                t1' <- self t1
+                t2' <- self t2
+                node v' t1' t2') 
+```
+
+`fix` is Snårkl's fixpoint combinator. It has type:
+
+```
+Typeable ty2 => ((TExp ty1 Rational -> Comp ty2) -> TExp ty1 Rational -> Comp ty2)
+             -> TExp ty1 Rational 
+             -> Comp ty2
 ```
 
 ## ...
